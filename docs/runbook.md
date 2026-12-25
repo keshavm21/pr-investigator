@@ -29,9 +29,13 @@ GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
 ```bash
 cp deploy/control.env.example deploy/control.env   # App id, secrets, PRI_BASE_URL, PRI_ALLOWED_REPOS
 cp deploy/worker.env.example  deploy/worker.env    # the LLM key
-chmod 600 deploy/control.env deploy/worker.env deploy/github-app.pem
-export PRI_DOMAIN=pri.example.com                  # DNS A record pointing at the VM
+chmod 600 deploy/control.env deploy/worker.env
+sudo chown 10001 deploy/github-app.pem             # the containers' user must be able to read it
+sudo chmod 400 deploy/github-app.pem
+echo "PRI_DOMAIN=pri.example.com" > .env           # DNS A record pointing at the VM
 ```
+
+Compose mounts the key file with its permissions on the VM, and the containers run as user 10001. If that user can't read the key, `web` and `fetcher` exit at start. Compose reads `PRI_DOMAIN` from `.env` on every command, so it survives a new shell; put nothing else in that file.
 
 The service is **closed by default**: only repositories listed in `PRI_ALLOWED_REPOS` (`owner/name`, comma-separated) are analyzed. Private repositories are refused unless `PRI_ALLOW_PRIVATE=true`; with the Gemini free tier they would be refused at analysis anyway, because that tier may train on inputs.
 
@@ -40,7 +44,7 @@ The service is **closed by default**: only repositories listed in `PRI_ALLOWED_R
 ```bash
 docker compose up -d --build
 docker compose ps                      # web should become healthy
-curl -s https://$PRI_DOMAIN/healthz    # {"status":"ok"}
+curl -s https://pri.example.com/healthz    # {"status":"ok"}
 ```
 
 Open a pull request on an allowlisted repository. In the App's "Advanced" page, a recent delivery should show `202`. Within a minute or so the run appears at `https://$PRI_DOMAIN`: sign in with GitHub (you need write access to the repository), approve findings, check the preview, post.
@@ -82,9 +86,9 @@ Use the smee URL as the App's webhook URL while developing, and run `pri service
 | Stop analysis now | remove the repository from `PRI_ALLOWED_REPOS`, `docker compose up -d` (queued jobs still run; uninstall the App to stop everything) |
 | Back up | stop the stack and copy the `data` volume (`service.sqlite`, `review.sqlite`, `runs/`) |
 | Upgrade | `git pull && docker compose up -d --build` |
-| Rotate the private key | generate a new key in the App settings, replace `deploy/github-app.pem`, `docker compose restart web fetcher`, then delete the old key in GitHub |
-| Rotate the webhook secret | change it in the App settings and in `control.env`, `docker compose restart web` |
-| Inspect the queue | `docker compose exec web sqlite3 /data/service.sqlite 'select id,repo,pr_number,state,error from job order by id desc limit 20'` |
+| Rotate the private key | generate a new key in the App settings, replace `deploy/github-app.pem`, set its owner and mode again (step 2), `docker compose up -d --force-recreate web fetcher`, then delete the old key in GitHub |
+| Rotate the webhook secret | change it in the App settings and in `control.env`, then `docker compose up -d` (`restart` doesn't reload env files) |
+| Inspect the queue | `docker compose exec web python -c "import sqlite3; print(*sqlite3.connect('/data/service.sqlite').execute('select id,repo,pr_number,state,error from job order by id desc limit 20'), sep='\n')"` |
 
 ## Troubleshooting
 
@@ -95,7 +99,10 @@ Use the smee URL as the App's webhook URL while developing, and run `pri service
 | Job state `failed`, "fetch failed" | the App isn't installed on that repository, or lacks Contents: read |
 | Job state `skipped` | private repository with `PRI_ALLOW_PRIVATE=false`, or `enabled: false` in the base branch's config |
 | Job state `superseded` | a newer push arrived; this is normal |
+| Job stays in `fetching` or `analyzing` after a crash or restart | normal for up to 5 minutes: a job with no heartbeat for that long is queued again when a worker of that role next looks for work. After 3 attempts it becomes `failed` |
+| Job state `failed`, "unexpected ..." | a bug; the traceback is in `docker compose logs fetcher worker` |
 | Worker exits at start | a GitHub credential is in `worker.env` |
+| `web` and `fetcher` exit with "can't read the GitHub App private key" | user 10001 can't read `deploy/github-app.pem`: set its owner and mode as in step 2 |
 | Sign-in loops back to the login page | `PRI_BASE_URL` doesn't match the URL in the browser, or the OAuth callback URL in the App is wrong |
 | 403 on a run | you don't have write access to that repository |
 

@@ -9,8 +9,12 @@ else: it refuses to start if it can see a GitHub credential, and it makes no Git
 """
 
 import asyncio
+import logging
+import sqlite3
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +35,10 @@ from pr_investigator.service.repo_config import RepoConfig, apply_ignore, load_r
 from pr_investigator.service.store import Job, ServiceStore
 from pr_investigator.trace import TRACE_FILE, Trace
 from pr_investigator.workspace import Workspace
+
+log = logging.getLogger(__name__)
+
+HEARTBEAT_SECONDS = 30.0  # well under store.LEASE_SECONDS
 
 
 def assert_no_github_credentials(settings: Settings, environ: Mapping[str, str]) -> None:
@@ -165,27 +173,55 @@ def analyze_job(job: Job, store: ServiceStore, settings: Settings, service: Serv
 # Loops ----------------------------------------------------------------------------------------
 
 
+@contextmanager
+def _working(
+    job: Job, store: ServiceStore, what: str, *, interval: float | None = None
+) -> Iterator[None]:
+    """Hold a claimed job: keep its heartbeat fresh from a thread, and turn any error into a
+    failed job, so one bad pull request can't take the worker down."""
+    stop = threading.Event()
+    every = HEARTBEAT_SECONDS if interval is None else interval
+
+    def beat() -> None:
+        while not stop.wait(every):
+            try:
+                store.heartbeat(job.id, job.state)
+            except sqlite3.Error:
+                log.warning("couldn't refresh job %s; will try again", job.id, exc_info=True)
+
+    thread = threading.Thread(target=beat, name=f"heartbeat-{job.id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    except PRIError as exc:
+        store.fail(job.id, f"{what} failed: {exc}")
+    except Exception as exc:
+        log.exception("unexpected error in job %s (%s)", job.id, what)
+        store.fail(job.id, f"{what} failed: unexpected {type(exc).__name__}, see the worker's log")
+    finally:
+        stop.set()
+        thread.join()
+
+
 def fetch_once(
     store: ServiceStore, auth: AppAuth, settings: Settings, service: ServiceSettings
 ) -> bool:
+    store.recover_stale(states.FETCHING, states.QUEUED)
     job = store.claim(states.QUEUED, states.FETCHING)
     if job is None:
         return False
-    try:
+    with _working(job, store, "fetch"):
         fetch_job(job, store, auth, settings, service)
-    except PRIError as exc:
-        store.fail(job.id, f"fetch failed: {exc}")
     return True
 
 
 def analyze_once(store: ServiceStore, settings: Settings, service: ServiceSettings) -> bool:
+    store.recover_stale(states.ANALYZING, states.READY)
     job = store.claim(states.READY, states.ANALYZING)
     if job is None:
         return False
-    try:
+    with _working(job, store, "analysis"):
         analyze_job(job, store, settings, service)
-    except PRIError as exc:
-        store.fail(job.id, f"analysis failed: {exc}")
     return True
 
 

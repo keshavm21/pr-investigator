@@ -3,12 +3,15 @@
 One SQLite file (`settings.service_db`), so the whole service is one VM and one database. Every
 state change is a single UPDATE guarded by the expected old state, so two workers can't take the
 same job, and a job superseded by a newer push is never resurrected.
+
+A worker refreshes its job's `updated_at` while it works (`heartbeat`). A job in a working state
+whose timestamp has gone quiet belonged to a worker that died, and `recover_stale` queues it again.
 """
 
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,9 @@ QUEUED, FETCHING, READY, ANALYZING = "queued", "fetching", "ready", "analyzing"
 AWAITING_REVIEW, FAILED, SUPERSEDED = "awaiting_review", "failed", "superseded"
 SKIPPED = "skipped"  # the repository config disabled the service for this repository
 ACTIVE = (QUEUED, FETCHING, READY, ANALYZING)
+
+LEASE_SECONDS = 300.0  # a working job with no heartbeat for this long lost its worker
+MAX_ATTEMPTS = 3  # per stage: a job that keeps killing its worker must not loop forever
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS webhook_delivery (
@@ -29,7 +35,8 @@ CREATE TABLE IF NOT EXISTS job (
     id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, pr_number INTEGER NOT NULL,
     head_sha TEXT NOT NULL, installation_id INTEGER NOT NULL, delivery_id TEXT NOT NULL,
     state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-    run_id TEXT, error TEXT, payload TEXT NOT NULL DEFAULT '{}'
+    run_id TEXT, error TEXT, payload TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS job_by_pr ON job (repo, pr_number, state);
 """
@@ -169,7 +176,8 @@ class ServiceStore:
                 self._db.execute("COMMIT")
                 return None
             self._db.execute(
-                "UPDATE job SET state = ?, updated_at = ? WHERE id = ? AND state = ?",
+                "UPDATE job SET state = ?, updated_at = ?, attempts = attempts + 1 "
+                "WHERE id = ? AND state = ?",
                 (to_state, now(), row[0], from_state),
             )
             self._db.execute("COMMIT")
@@ -188,9 +196,10 @@ class ServiceStore:
         payload: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> bool:
-        """Move a job on, unless something else (a newer push) already changed its state."""
+        """Move a job on, unless something else (a newer push) already changed its state.
+        The next stage starts with a fresh count of attempts."""
         cursor = self._db.execute(
-            "UPDATE job SET state = ?, updated_at = ?, run_id = COALESCE(?, run_id), "
+            "UPDATE job SET state = ?, updated_at = ?, attempts = 0, run_id = COALESCE(?, run_id), "
             "payload = COALESCE(?, payload), error = COALESCE(?, error) "
             "WHERE id = ? AND state = ?",
             (
@@ -204,6 +213,38 @@ class ServiceStore:
             ),
         )
         return cursor.rowcount == 1
+
+    def heartbeat(self, job_id: int, state: str) -> None:
+        """Say that the worker holding this job is still alive."""
+        self._db.execute(
+            "UPDATE job SET updated_at = ? WHERE id = ? AND state = ?", (now(), job_id, state)
+        )
+
+    def recover_stale(
+        self, working: str, retry: str, *, lease_seconds: float = LEASE_SECONDS
+    ) -> int:
+        """Put jobs whose worker died in state `working` back to `retry`, or fail them after
+        MAX_ATTEMPTS. Returns how many jobs were changed."""
+        cutoff = (datetime.now(UTC) - timedelta(seconds=lease_seconds)).isoformat(
+            timespec="seconds"
+        )
+        failed = self._db.execute(
+            "UPDATE job SET state = ?, error = ?, updated_at = ? "
+            "WHERE state = ? AND updated_at < ? AND attempts >= ?",
+            (
+                FAILED,
+                f"the worker died {MAX_ATTEMPTS} times while {working}",
+                now(),
+                working,
+                cutoff,
+                MAX_ATTEMPTS,
+            ),
+        )
+        requeued = self._db.execute(
+            "UPDATE job SET state = ?, updated_at = ? WHERE state = ? AND updated_at < ?",
+            (retry, now(), working, cutoff),
+        )
+        return failed.rowcount + requeued.rowcount
 
     def fail(self, job_id: int, error: str) -> None:
         self._db.execute(

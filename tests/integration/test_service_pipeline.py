@@ -1,6 +1,7 @@
 """The fetch and analyze roles over a local repository standing in for GitHub."""
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -227,3 +228,92 @@ def test_the_analyzer_never_touches_a_workspace_outside_the_workspaces_directory
     }
     with pytest.raises(PRIError, match="outside the workspaces directory"):
         pipeline.workspace_from(payload, settings.workspaces_dir)
+
+
+# Recovery ---------------------------------------------------------------------------------------
+
+
+def go_quiet(store: ServiceStore, job_id: int) -> None:
+    """Make a job look like its worker died: the last heartbeat was long ago."""
+    store._db.execute(
+        "UPDATE job SET updated_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (job_id,)
+    )
+
+
+def test_an_analysis_whose_worker_died_is_picked_up_and_finished(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fx.fetch(monkeypatch, fx.job())
+    dead = fx.store.claim(states.READY, states.ANALYZING)  # its worker is killed here
+    assert dead is not None
+    # A live worker's job is left alone ...
+    assert not pipeline.analyze_once(fx.store, fx.settings, service_settings())
+    go_quiet(fx.store, dead.id)
+    # ... but an abandoned one is analyzed by the next worker that looks.
+    assert pipeline.analyze_once(fx.store, fx.settings, service_settings())
+    done = fx.store.get(dead.id)
+    assert done is not None and done.state == states.AWAITING_REVIEW and done.run_id
+
+
+def test_a_fetch_whose_worker_died_is_queued_again(fx: Fixture) -> None:
+    job = fx.job()
+    go_quiet(fx.store, job.id)
+    assert fx.store.recover_stale(states.FETCHING, states.QUEUED) == 1
+    again = fx.store.get(job.id)
+    assert again is not None and again.state == states.QUEUED
+
+
+def test_a_job_that_keeps_killing_its_worker_fails_in_the_end(fx: Fixture) -> None:
+    job, _ = fx.store.enqueue("acme/app", 7, fx.head, 99, "d1")
+    for _ in range(states.MAX_ATTEMPTS):
+        assert fx.store.claim(states.QUEUED, states.FETCHING) is not None
+        go_quiet(fx.store, job.id)
+        assert fx.store.recover_stale(states.FETCHING, states.QUEUED) == 1
+    failed = fx.store.get(job.id)
+    assert failed is not None and failed.state == states.FAILED
+    assert "died 3 times" in (failed.error or "")
+
+
+def test_recovery_never_revives_a_superseded_job(fx: Fixture) -> None:
+    old = fx.job()
+    fx.store.enqueue("acme/app", 7, "d" * 40, 99, "d2")
+    go_quiet(fx.store, old.id)
+    assert fx.store.recover_stale(states.FETCHING, states.QUEUED) == 0
+    stored = fx.store.get(old.id)
+    assert stored is not None and stored.state == states.SUPERSEDED
+
+
+def test_a_working_job_keeps_its_heartbeat_fresh(fx: Fixture) -> None:
+    job = fx.job()
+    go_quiet(fx.store, job.id)
+
+    def last_beat() -> str:
+        row = fx.store._db.execute("SELECT updated_at FROM job WHERE id = ?", (job.id,))
+        return str(row.fetchone()[0])
+
+    with pipeline._working(job, fx.store, "fetch", interval=0.01):
+        deadline = time.monotonic() + 5
+        while last_beat().startswith("2020") and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert not last_beat().startswith("2020")
+    assert fx.store.recover_stale(states.FETCHING, states.QUEUED) == 0
+
+
+def test_an_unexpected_error_fails_the_job_but_not_the_worker(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: Any, **_kwargs: Any) -> str:
+        raise KeyError("a bug")
+
+    monkeypatch.setattr(pipeline, "fetch_job", broken)
+    job, _ = fx.store.enqueue("acme/app", 7, fx.head, 99, "d1")
+    auth = fx.auth()
+    assert pipeline.fetch_once(fx.store, auth, fx.settings, service_settings())  # no exception
+    failed = fx.store.get(job.id)
+    assert failed is not None and failed.state == states.FAILED
+    assert "unexpected KeyError" in (failed.error or "")
+
+
+def test_the_worker_env_template_pins_the_evaluated_model() -> None:
+    template = Path(__file__).parents[2] / "deploy" / "worker.env.example"
+    assert "PRI_LLM_MODEL=gemini-3.5-flash-lite" in template.read_text().splitlines()
