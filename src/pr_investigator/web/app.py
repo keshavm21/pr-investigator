@@ -25,7 +25,7 @@ from markupsafe import Markup
 
 from pr_investigator.agent.models import AgentReview
 from pr_investigator.config import Settings
-from pr_investigator.domain import Finding, Severity
+from pr_investigator.domain import DataClass, Finding, Severity
 from pr_investigator.errors import PRIError
 from pr_investigator.github import GitHubClient
 from pr_investigator.publish import build_review, check_stale, publish
@@ -94,6 +94,8 @@ def create_app(
     app.state.token = ui_token
     login_limit = RateLimiter(10, 60)  # wrong-token guesses and OAuth callbacks, per minute
     webhook_limit = RateLimiter(300, 60)
+    demo_limit = RateLimiter(300, 60)
+    public_runs = runtime.settings.public_run_ids if runtime else []
 
     def throttle(limiter: RateLimiter, request: Request) -> None:
         host = request.client.host if request.client else "unknown"
@@ -190,7 +192,14 @@ def create_app(
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(request: Request, error: str | None = None) -> HTMLResponse:
-        return page(request, "login.html", None, github=runtime is not None, error=error)
+        return page(
+            request,
+            "login.html",
+            None,
+            github=runtime is not None,
+            demo=bool(public_runs),
+            error=error,
+        )
 
     @app.post("/login")
     def login(request: Request, token: Annotated[str, Form()]) -> Response:
@@ -301,6 +310,15 @@ def create_app(
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run(request: Request, run_id: str, sid: Session) -> HTMLResponse:
         review = open_run(run_id, sid)
+        return run_page(
+            request, run_id, review, sid, stale=_stale(review, lambda: github_for(run_id))
+        )
+
+    def run_page(
+        request: Request, run_id: str, review: AnyReview, sid: str | None, *, stale: str | None
+    ) -> HTMLResponse:
+        """One run. Without a session (`sid` None) it is the public demo: no forms, no publishing
+        and no reviewer notes."""
         store = DecisionStore(settings.review_db)
         try:
             decisions = store.decisions(run_id)
@@ -346,7 +364,63 @@ def create_app(
             severities=[s.value for s in Severity],
             reasons=[r.value for r in ReasonCode],
             usage=usage,
-            stale=_stale(review, lambda: github_for(run_id)),
+            stale=stale,
+            public=sid is None,
+        )
+
+    # The public demo: read-only, no sign-in, and only runs the operator listed by id. These routes
+    # make no GitHub request and never mint a token.
+
+    def open_public(request: Request, run_id: str) -> AnyReview:
+        throttle(demo_limit, request)
+        if run_id not in public_runs:
+            raise HTTPException(404)  # the same answer whether or not the run exists
+        review = load_run(settings.runs_dir, run_id)
+        if review.target.data_class is DataClass.PRIVATE:
+            raise HTTPException(404)  # listed by mistake: private code is never public
+        return review
+
+    @app.get("/demo", response_class=HTMLResponse)
+    def demo(request: Request) -> HTMLResponse:
+        throttle(demo_limit, request)
+        if not public_runs:
+            raise HTTPException(404)
+        rows: list[dict[str, Any]] = []
+        store = DecisionStore(settings.review_db)
+        try:
+            for run_id in public_runs:
+                try:
+                    review = load_run(settings.runs_dir, run_id)
+                except (HTTPException, ValueError):
+                    continue
+                if review.target.data_class is DataClass.PRIVATE:
+                    continue
+                pr = review.target.pull_request
+                decided = store.decisions(run_id).values()
+                rows.append(
+                    {
+                        "id": run_id,
+                        "title": review.target.title,
+                        "pr": pr.slug if pr else None,
+                        "created": _created(run_id),
+                        "findings": len(review.findings),
+                        "approved": sum(1 for d in decided if d.decision is Decision.APPROVED),
+                        "published": bool(store.publications(run_id)),
+                    }
+                )
+        finally:
+            store.close()
+        return page(request, "demo.html", None, runs=rows, public=True)
+
+    @app.get("/demo/{run_id}", response_class=HTMLResponse)
+    def demo_run(request: Request, run_id: str) -> HTMLResponse:
+        return run_page(request, run_id, open_public(request, run_id), None, stale=None)
+
+    @app.get("/demo/{run_id}/trace", response_class=HTMLResponse)
+    def demo_trace(request: Request, run_id: str) -> HTMLResponse:
+        open_public(request, run_id)
+        return page(
+            request, "trace.html", None, run_id=run_id, text=trace_text(run_id), public=True
         )
 
     @app.post("/runs/{run_id}/findings/{finding_id}")
@@ -398,9 +472,11 @@ def create_app(
     @app.get("/runs/{run_id}/trace", response_class=HTMLResponse)
     def trace(request: Request, run_id: str, sid: Session) -> HTMLResponse:
         open_run(run_id, sid)
+        return page(request, "trace.html", sid, run_id=run_id, text=trace_text(run_id))
+
+    def trace_text(run_id: str) -> str:
         path = settings.runs_dir / run_id / TRACE_FILE
-        text = render_trace(read_trace(path)) if path.is_file() else ""
-        return page(request, "trace.html", sid, run_id=run_id, text=text)
+        return render_trace(read_trace(path)) if path.is_file() else ""
 
     def preview(request: Request, run_id: str, sid: str, error: str | None = None) -> HTMLResponse:
         review = open_run(run_id, sid)

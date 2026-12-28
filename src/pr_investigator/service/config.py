@@ -43,12 +43,18 @@ class ServiceSettings(BaseSettings):
     daily_runs_per_installation: int = Field(
         default=20, ge=1, validation_alias="PRI_DAILY_RUNS_PER_INSTALLATION"
     )
+    # Runs anyone may read without signing in, at /demo (run ids, comma-separated). None by default.
+    public_runs: str = Field(default="", validation_alias="PRI_PUBLIC_RUNS")
     reviewer: str = Field(default="a2", validation_alias="PRI_SERVICE_REVIEWER")
     max_requests_per_run: int = Field(default=30, ge=1, validation_alias="PRI_MAX_REQUESTS_PER_RUN")
 
     @property
     def allowlist(self) -> set[str]:
         return {r.strip().lower() for r in self.allowed_repos.split(",") if r.strip()}
+
+    @property
+    def public_run_ids(self) -> list[str]:
+        return list(dict.fromkeys(r.strip() for r in self.public_runs.split(",") if r.strip()))
 
     def private_key_pem(self) -> str:
         if self.private_key is not None:

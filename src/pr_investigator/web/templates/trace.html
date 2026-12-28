@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Trace{% endblock %}
 {% block body %}
-<div class="crumbs"><a href="/">Runs</a> / <a href="/runs/{{ run_id }}" class="mono">{{ run_id }}</a> / Trace</div>
+{% set base = '/demo' if public else '/runs' %}
+<div class="crumbs"><a href="{{ '/demo' if public else '/' }}">{{ 'Demo' if public else 'Runs' }}</a> / <a href="{{ base }}/{{ run_id }}" class="mono">{{ run_id }}</a> / Trace</div>
 <div class="page-head">
   <div><h1>Investigation trace</h1><div class="sub">Every model turn, tool call and evidence check of this run, in order.</div></div>
-  <div class="actions"><a class="btn" href="/runs/{{ run_id }}">Back to the run</a></div>
+  <div class="actions"><a class="btn" href="{{ base }}/{{ run_id }}">Back to the run</a></div>
 </div>
 {% if text %}<pre class="trace">{{ text }}</pre>
 {% else %}<div class="card empty"><div class="big">📭</div><p>This run has no trace. The one-call reviewers (b0, b1) record none.</p></div>{% endif %}

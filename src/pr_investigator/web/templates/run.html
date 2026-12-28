@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ review.target.title }}{% endblock %}
 {% block body %}
-<div class="crumbs"><a href="/">Runs</a> / <span class="mono">{{ run_id }}</span></div>
+<div class="crumbs"><a href="{{ '/demo' if public else '/' }}">{{ 'Demo' if public else 'Runs' }}</a> / <span class="mono">{{ run_id }}</span></div>
 
 <div class="page-head">
   <div>
@@ -15,11 +15,12 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn" href="/runs/{{ run_id }}/trace">View trace</a>
-    <a class="btn btn-primary" href="/runs/{{ run_id }}/publish">Publish preview{% if approved %} · {{ approved }}{% endif %}</a>
+    <a class="btn" href="{{ '/demo' if public else '/runs' }}/{{ run_id }}/trace">View trace</a>
+    {% if not public %}<a class="btn btn-primary" href="/runs/{{ run_id }}/publish">Publish preview{% if approved %} · {{ approved }}{% endif %}</a>{% endif %}
   </div>
 </div>
 
+{% if public %}<div class="banner info">This is a read-only demo of a real review. The AI wrote the findings; a person decided what was posted.</div>{% endif %}
 {% if stale %}<div class="banner warn"><strong>The pull request has moved.</strong> {{ stale }}</div>{% endif %}
 {% for p in publications %}
 <div class="banner good">Published {{ p.published_at|when }}{% if p.html_url %} · <a href="{{ p.html_url }}" rel="noreferrer">view the review on GitHub</a>{% endif %}
@@ -98,10 +99,11 @@
   {% if c.decision %}
   <div class="decision-bar">
     <span class="chip {{ 'good' if c.decision.decision.value == 'approved' else 'bad' }}">{{ c.decision.decision.value }}{% if c.decision.reason_code %}: {{ c.decision.reason_code.value }}{% endif %}</span>
-    <span class="grow">{% if c.decision.reason_text %}“{{ c.decision.reason_text }}” · {% endif %}{{ c.decision.decided_at|when }}</span>
+    <span class="grow">{% if c.decision.reason_text and not public %}“{{ c.decision.reason_text }}” · {% endif %}{{ c.decision.decided_at|when }}</span>
   </div>
   {% endif %}
 
+  {% if not public %}
   <details {% if not c.decision %}open{% endif %}>
     <summary>{{ 'Change your decision' if c.decision else 'Review this finding' }}</summary>
     <div class="inner">
@@ -125,6 +127,7 @@
       </form>
     </div>
   </details>
+  {% endif %}
 </section>
 {% endfor %}
 

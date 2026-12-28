@@ -85,6 +85,16 @@ max_comments: 5          # at most 7
 
 A change to this file in a pull request has no effect on that pull request. Unknown keys make the whole file invalid (defaults apply, and the run's summary says so).
 
+## Public demo page
+
+`/demo` shows chosen runs to anyone, without signing in: findings, evidence, the trace and the reviewer's edits. It is read-only, makes no GitHub or model request, and hides reviewers' notes. It is off (404) until you list run ids in `deploy/control.env`:
+
+```bash
+PRI_PUBLIC_RUNS=20261228-103034-53d30a       # comma-separated; the id is in the run page's URL
+```
+
+Then run `docker compose up -d`. List only runs of repositories that are public: a run recorded as private is refused, but the service doesn't notice a repository that became private later. Take an id off the list to unpublish it.
+
 ## Local webhook development
 
 ```bash

@@ -231,6 +231,8 @@ uv run pri eval report B0=evals/results/20261022-b0-test3 A2=evals/results/20261
 - One explanation had a detail wrong. The reviewer corrected it in the UI before approving, and the App posted the corrected text.
 - The analysis worker was killed in the middle of a second run. The job was queued again after its heartbeat went quiet, and finished.
 
+**See it:** [pr-investigator.duckdns.org/demo](https://pr-investigator.duckdns.org/demo) shows that review without signing in: the findings, the evidence, the trace and the reviewer's correction. It runs on a free VM, so it may be offline; [the pull request](https://github.com/keshavm21/pri-test-repo/pull/2) shows the posted review either way.
+
 The demo analyzes one allowlisted repository. Opening the service to anyone needs more work first; see [Limitations](#limitations).
 
 ## Repository layout

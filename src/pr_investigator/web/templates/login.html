@@ -9,6 +9,7 @@
     <p class="muted">Evidence-driven review of GitHub pull requests. Sign in with GitHub; you can review repositories where you have write access.</p>
     {% if error %}<div class="banner bad" style="margin-top:1rem">{{ error }}</div>{% endif %}
     <a class="btn btn-primary" style="width:100%;justify-content:center;margin-top:1rem" href="/login/github">Sign in with GitHub</a>
+    {% if demo %}<p class="muted small" style="margin:1rem 0 0;text-align:center">Just looking? <a href="/demo">See a demo review</a>, no sign-in needed.</p>{% endif %}
     {% else %}
     <p class="muted">Evidence-driven review of GitHub pull requests. Enter the token printed when the server started.</p>
     {% if error %}<div class="banner bad" style="margin-top:1rem">{{ error }}</div>{% endif %}

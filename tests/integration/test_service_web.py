@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pr_investigator.config import Settings
+from pr_investigator.domain import DataClass
 from pr_investigator.review.decisions import DecisionStore
 from pr_investigator.review.report import write_run
 from pr_investigator.service import store as states
@@ -281,3 +282,91 @@ def test_publishing_posts_as_the_app_with_a_narrow_token_and_names_the_reviewer(
     (publication,) = DecisionStore(settings.review_db).publications(served)
     assert publication.posted_by == "alice"
     assert DecisionStore(settings.review_db).decisions(served)["F1"].reviewer == "alice"
+
+
+# --- the public demo ------------------------------------------------------------------------
+
+
+def demo_client(settings: Settings, runtime: ServiceRuntime, runs: str) -> TestClient:
+    runtime.settings = service_settings(public_runs=runs)
+    return client(settings, runtime)
+
+
+def test_the_demo_is_off_unless_runs_are_listed(
+    settings: Settings, runtime: ServiceRuntime, served: str
+) -> None:
+    c = client(settings, runtime)
+    for path in ("/demo", f"/demo/{served}", f"/demo/{served}/trace"):
+        assert c.get(path).status_code == 404
+    assert "/demo" not in c.get("/login").text
+
+
+def test_a_listed_run_is_readable_without_signing_in_and_is_read_only(
+    settings: Settings, runtime: ServiceRuntime, github: FakeGitHub, served: str
+) -> None:
+    c = demo_client(settings, runtime, f" {served} , 20260101-000000-gone")
+    csrf = sign_in(c, "alice")
+    c.post(
+        f"/runs/{served}/findings/F1",
+        data={
+            "csrf": csrf,
+            "action": "approve",
+            "explanation": "Corrected by a person.",
+            "reason_text": "private note",
+        },
+    )
+    visitor = client(settings, runtime)
+    before = len(github.token_requests)
+    assert 'href="/demo"' in visitor.get("/login").text
+    listing = visitor.get("/demo")
+    assert listing.status_code == 200 and f"/demo/{served}" in listing.text
+    assert "gone" not in listing.text  # a listed run that doesn't exist is left out
+    page = visitor.get(f"/demo/{served}")
+    assert page.status_code == 200
+    assert "Corrected by a person." in page.text and "What the AI wrote" in page.text
+    assert "private note" not in page.text
+    trace = visitor.get(f"/demo/{served}/trace")
+    assert trace.status_code == 200
+    for text in (listing.text, page.text, trace.text):
+        assert "<form" not in text and "csrf" not in text and 'href="/runs/' not in text
+    assert "pri_session" not in page.headers.get("set-cookie", "")
+    assert len(github.token_requests) == before  # no GitHub token was minted for a visitor
+
+
+def test_the_demo_opens_nothing_else(
+    settings: Settings, runtime: ServiceRuntime, served: str
+) -> None:
+    write_run(make_review(), settings.runs_dir, "20261022-110000-other1")
+    c = demo_client(settings, runtime, served)
+    unlisted, missing = c.get("/demo/20261022-110000-other1"), c.get("/demo/20261022-120000-none")
+    assert unlisted.status_code == missing.status_code == 404
+    assert unlisted.text == missing.text  # existence isn't revealed
+    assert c.get("/demo/20261022-110000-other1/trace").status_code == 404
+    # A listed run is still private everywhere else: reading, deciding and posting need a session.
+    for path in ("/", f"/runs/{served}", f"/runs/{served}/trace", f"/runs/{served}/publish"):
+        assert c.get(path).headers["location"] == "/login"
+    for path in (f"/runs/{served}/findings/F1", f"/runs/{served}/publish"):
+        assert c.post(path, data={"action": "approve", "csrf": "x"}).status_code == 303
+    assert c.post(f"/demo/{served}").status_code == 405
+    assert DecisionStore(settings.review_db).decisions(served) == {}
+
+
+def test_a_private_run_is_never_public_even_if_listed(
+    settings: Settings, runtime: ServiceRuntime
+) -> None:
+    review = make_review()
+    private = review.target.model_copy(update={"data_class": DataClass.PRIVATE})
+    write_run(review.model_copy(update={"target": private}), settings.runs_dir, RUN_ID)
+    c = demo_client(settings, runtime, RUN_ID)
+    assert RUN_ID not in c.get("/demo").text
+    assert c.get(f"/demo/{RUN_ID}").status_code == 404
+    assert c.get(f"/demo/{RUN_ID}/trace").status_code == 404
+
+
+def test_demo_traffic_is_limited_without_blocking_sign_in(
+    settings: Settings, runtime: ServiceRuntime, served: str
+) -> None:
+    c = demo_client(settings, runtime, served)
+    codes = [c.get("/demo/unlisted").status_code for _ in range(301)]
+    assert codes[-2:] == [404, 429]
+    assert sign_in(c, "alice")

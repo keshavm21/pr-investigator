@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Demo{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div>
+    <h1>AI pull request review, with evidence</h1>
+    <div class="sub">PR Investigator looks for problems in a pull request, checks each one against the code with read-only tools, and posts only what a person approves. These are real reviews it made. You can look around, but nothing here can be changed.</div>
+  </div>
+  <div class="actions"><a class="btn" href="https://github.com/keshavm21/pr-investigator" rel="noreferrer">Source on GitHub</a></div>
+</div>
+
+{% if runs %}
+<div class="run-list">
+  {% for r in runs %}
+  <a class="card run-item" href="/demo/{{ r.id }}">
+    <div>
+      <div class="title">{{ r.title }}</div>
+      <div class="meta">{% if r.pr %}{{ r.pr }} · {% endif %}{{ r.created }}</div>
+      <div class="chips" style="margin-top:.55rem">
+        <span class="chip {{ 'good' if r.findings else '' }}">{{ r.findings }} finding{{ '' if r.findings == 1 else 's' }}</span>
+        {% if r.approved %}<span class="chip info">{{ r.approved }} approved by a person</span>{% endif %}
+        {% if r.published %}<span class="chip good">posted to GitHub</span>{% endif %}
+      </div>
+    </div>
+    <div class="run-side">Open the review →</div>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card empty"><h2>No demo reviews right now</h2></div>
+{% endif %}
+{% endblock %}
