@@ -1,5 +1,7 @@
 # Runbook: running the hosted service
 
+**Tested (2026-12-28)** on Ubuntu 24.04 with a real GitHub App and one public repository.
+
 One VM, Docker Compose, four containers: `web` (UI and webhooks), `fetcher`, `worker` and `caddy` (TLS). State is one SQLite file and the run files on one volume. If you only want to review PRs from your laptop, you don't need any of this: use `pri review` and `pri serve`.
 
 ## What holds which secret
@@ -12,16 +14,29 @@ One VM, Docker Compose, four containers: `web` (UI and webhooks), `fetcher`, `wo
 
 The two env files, `deploy/control.env` and `deploy/worker.env`, are what separate the zones. Don't merge them.
 
+## Before you start: the VM
+
+- Install Docker with the Compose plugin, and open ports 80 and 443. On clouds with their own firewall (Oracle's security lists, for example), add the rule there too.
+- 1 GB of memory is enough for one analysis at a time if you add swap. 2 GB or more is more comfortable, mostly for the image build.
+
+```bash
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+- Point a domain at the VM. A free dynamic DNS name works.
+
 ## 1. Create the GitHub App
 
 GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
 
 - **Webhook URL:** `https://YOUR-DOMAIN/webhooks/github`. **Webhook secret:** a long random string; the same value goes in `GITHUB_WEBHOOK_SECRET`.
-- **Callback URL** (for sign-in): `https://YOUR-DOMAIN/oauth/callback`. Tick "Expire user authorization tokens". Leave "Request user authorization during installation" off.
+- **Redirect URI** (for sign-in; older GitHub pages call it "Callback URL"): `https://YOUR-DOMAIN/oauth/callback`. Tick "Expire user authorization tokens". Leave "Request user authorization during installation" off.
 - **Repository permissions:** Metadata: read. Contents: read. Pull requests: read and write. Nothing else.
-- **Subscribe to events:** Pull request. (Installation events arrive without subscribing.)
+- **Subscribe to events:** Pull request, which is listed only after you set the permissions. (Installation events arrive without subscribing.)
 - **Where can it be installed:** only on this account.
-- After creating it: note the **App ID**, generate a **client secret** (→ `GITHUB_OAUTH_CLIENT_SECRET`, with the **Client ID** → `GITHUB_OAUTH_CLIENT_ID`), and **generate a private key**. Save the downloaded file as `deploy/github-app.pem`.
+- After creating it: note the **App ID** on the General page. On the **Credentials** page, generate a **client secret** (→ `GITHUB_OAUTH_CLIENT_SECRET`, with the **Client ID** → `GITHUB_OAUTH_CLIENT_ID`), and **generate a private key**. Save the downloaded file as `deploy/github-app.pem`.
 - Install the App on the repositories you want analyzed.
 
 ## 2. Configure
@@ -103,11 +118,13 @@ Use the smee URL as the App's webhook URL while developing, and run `pri service
 | Job state `failed`, "unexpected ..." | a bug; the traceback is in `docker compose logs fetcher worker` |
 | Worker exits at start | a GitHub credential is in `worker.env` |
 | `web` and `fetcher` exit with "can't read the GitHub App private key" | user 10001 can't read `deploy/github-app.pem`: set its owner and mode as in step 2 |
-| Sign-in loops back to the login page | `PRI_BASE_URL` doesn't match the URL in the browser, or the OAuth callback URL in the App is wrong |
+| Sign-in loops back to the login page | `PRI_BASE_URL` doesn't match the URL in the browser, or the App's redirect URI is wrong |
 | 403 on a run | you don't have write access to that repository |
 
 ## Known limits
 
 - One analysis at a time per worker; scale by starting more `worker` containers (they share the queue).
 - SQLite on a single host. Moving to several hosts means moving the queue to Postgres (design in architecture.md §9).
+- Nothing is cleaned up automatically: checkouts, mirrors, runs and cached LLM responses stay on the `data` volume. Watch the disk with `docker system df -v`.
+- The daily budget is per installation. There is no global cap, so keep the allowlist short.
 - The analysis worker can reach the internet (it needs the LLM API). An egress allowlist proxy is an optional hardening step.

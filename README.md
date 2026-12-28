@@ -10,7 +10,7 @@ An evidence-driven AI reviewer for GitHub pull requests. Instead of sending a di
 - **Precision over recall.** At most 7 comments per PR, medium severity or higher. "Inconclusive" beats a speculative finding.
 - **Runs on a free model tier.** Development and evaluation use Gemini's free tier. Paid providers are disabled unless you opt in.
 
-> **Status.** Everything is built and tested offline: PR ingestion, read-only tools, five reviewers, the evidence ledger, a review UI, a gated publisher, an evaluation suite with results, and a hosted GitHub App service. The local flow (`pri review` → `pri serve` → approve → post) has been run end to end on a real pull request. The hosted GitHub App service (Phase 6) is tested against a mocked GitHub only; it has not been deployed or run against a real App. See [Limitations](#limitations).
+> **Status.** Everything is built and tested offline: PR ingestion, read-only tools, five reviewers, the evidence ledger, a review UI, a gated publisher, an evaluation suite with results, and a hosted GitHub App service. The local flow (`pri review` → `pri serve` → approve → post) has been run end to end on a real pull request. The hosted GitHub App service has been deployed on one small VM and run end to end with a real GitHub App: webhook, analysis, sign-in, approval and a posted review. It is a private demo limited to an allowlisted test repository, not a public service. See [Limitations](#limitations).
 
 ## Contents
 
@@ -92,6 +92,14 @@ What this says:
 The review UI after a real run on a test pull request: one high-severity finding inside the noise budget, approved by a human and posted to GitHub as a single `COMMENT` review.
 
 ![The review UI: a run page with a published banner, summary tiles and a high-severity SQL injection finding](docs/images/screenshot.png)
+
+The hosted service on its demo VM: opening a pull request triggered this run through the GitHub App.
+
+![The hosted service: a published run with two approved findings on a pull request that adds a file download endpoint](docs/images/hosted-run.png)
+
+The review it posted, as the App, after a person approved it:
+
+![A review comment on GitHub by the pr-investigator-demo bot, reporting a path traversal with links to the evidence lines](docs/images/posted-review.png)
 
 ## Quick start
 
@@ -217,7 +225,13 @@ uv run pri eval report B0=evals/results/20261022-b0-test3 A2=evals/results/20261
 
 `pri service` and `pri worker` run the tool as a **GitHub App**: a webhook queues an analysis when a PR opens on an allowlisted repository, and people with write access sign in with GitHub, approve, and post as the App. The design has two trust zones: a *fetch* worker holds the App key; the *analyze* worker holds only the LLM key and refuses GitHub credentials. There is a `Dockerfile`, a `compose.yaml` with Caddy for HTTPS, and a step-by-step [runbook](docs/runbook.md).
 
-This part is **built and tested against a mocked GitHub only**. Nobody has deployed it against a real App yet, so expect to fix small things the first time.
+**Demo deployment (2026-12-28).** The Compose stack ran on a free 1 GB cloud VM with 4 GB of swap, behind Caddy, against a real GitHub App:
+
+- Opening [a test pull request](https://github.com/keshavm21/pri-test-repo/pull/2) with a planted path traversal started an analysis on its own. A2 found the bug and one reliability issue in 9 model requests.
+- One explanation had a detail wrong. The reviewer corrected it in the UI before approving, and the App posted the corrected text.
+- The analysis worker was killed in the middle of a second run. The job was queued again after its heartbeat went quiet, and finished.
+
+The demo analyzes one allowlisted repository. Opening the service to anyone needs more work first; see [Limitations](#limitations).
 
 ## Repository layout
 
@@ -282,7 +296,7 @@ If you find a security issue, please open a private security advisory on this re
 - **Python only** for the structural index and context pack.
 - **No suggestion blocks:** the proposed fix is text, not replacement code.
 - **No live injection evaluation:** injection resistance is tested offline with scripted models, not measured on the real model.
-- **The hosted service is unverified against a real GitHub App.** Rate limits are in-process and per peer address, and reset on restart. The queue is SQLite, not Postgres.
+- **The hosted service is a private demo, not a public product.** It has been run on one VM with one public repository. Private repositories are untested. Before anyone could install it, it would need a global spending cap (the only daily limit is per installation), deletion of old checkouts, runs and caches, deletion of an installation's data on uninstall, a repository size limit, and sign-in limits per client. Rate limits are in-process and reset on restart. The queue is SQLite, not Postgres.
 - **`search_code` ordering:** matches are sorted before truncation, so reviews recorded before that change may not replay from the cache for searches with more than 30 matches.
 
 ## Troubleshooting

@@ -100,6 +100,8 @@ One path is specific to A2: the planner writes each suspect from untrusted PR co
   - restricted protocols
   - clone size limits
 
+  *As built:* there is no clone size limit yet, only a 5-minute limit on each git command.
+
   Config that could launch programs lives in `.git/config`, which a fetch doesn't transfer, and repository content is never used as git configuration.
 - **Parsers and analyzers run constrained.** tree-sitter, Semgrep/Opengrep and ripgrep treat files as data, but they are complex native code. They run as non-root, in a container with a read-only root filesystem, with CPU, memory and time limits, and with no extra capabilities.
   - In the local CLI (Phase 3), tree-sitter runs in-process. Its Python binding has no parse timeout, so only Python files up to 1 MB are parsed, and the tree is walked iteratively, so deeply nested input can't exhaust the stack. The binding is pinned below 0.26: 0.26.0 corrupted the heap while walking the Werkzeug test files (found while building the index). Nothing parsed is imported or executed.
@@ -169,7 +171,7 @@ Everything the LLM writes is untrusted output.
 - **Per-installation caches.** Index and embedding caches are kept per installation. A global content-addressed cache could reveal to one tenant that certain code exists in another tenant's repositories.
 - **Third-party processing.** Private code is sent to the LLM and embedding providers. This is documented, and each repository must opt in.
 - **Free tiers and training.** Some free tiers, including Gemini's, may use submitted data to improve the provider's products. Each adapter declares this as a capability. The pipeline refuses to send a private repository's content to such a provider unless an explicit override is set. In practice, free tiers are used only on public repositories and our own fixtures.
-- **Retention.** Worktrees are deleted after each run, traces expire, and uninstalling the App deletes the installation's data.
+- **Retention.** Worktrees are deleted after each run, traces expire, and uninstalling the App deletes the installation's data. *As built (Phase 6): not done yet.* Checkouts, mirrors, runs and cached LLM responses stay on the data volume until the operator removes them, and uninstalling only marks the installation as deleted, which stops new analyses. The response cache is also shared by all installations. Fix these before opening the service to other people.
 
 ### 5.9 The project's own supply chain
 
