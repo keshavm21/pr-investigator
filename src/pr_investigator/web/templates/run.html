@@ -60,6 +60,7 @@
       {% elif f.verification %}<span class="chip bad">skeptic: {{ f.verification }}</span>{% endif %}
       {% if c.posted %}<span class="chip info">inside the noise budget</span>{% else %}<span class="chip">not in the noise budget</span>{% endif %}
       {% if not f.anchor_in_diff %}<span class="chip warn">outside the diff</span>{% endif %}
+      {% if c.original %}<span class="chip brand">edited by the reviewer</span>{% endif %}
     </div>
     <div class="where">{{ f.anchor.path }}:{{ f.anchor.start_line }}{% if f.anchor.end_line != f.anchor.start_line %}-{{ f.anchor.end_line }}{% endif %} · {{ 'deleted lines' if f.anchor.side.value == 'LEFT' else 'new version' }}</div>
   </div>
@@ -84,6 +85,15 @@
       {% endfor %}
     </div>
   </details>
+
+  {% if c.original %}
+  <details>
+    <summary>What the AI wrote <span class="chip">{{ c.original|length }} changed</span></summary>
+    <div class="inner">
+      {% for label, text in c.original.items() %}<p><strong>{{ label }}.</strong> {{ text }}</p>{% endfor %}
+    </div>
+  </details>
+  {% endif %}
 
   {% if c.decision %}
   <div class="decision-bar">

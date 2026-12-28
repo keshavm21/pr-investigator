@@ -36,6 +36,8 @@ from pr_investigator.review.decisions import (
     DecisionStore,
     FindingEdit,
     ReasonCode,
+    ReviewDecision,
+    apply_edit,
 )
 from pr_investigator.review.report import sorted_findings
 from pr_investigator.review.reviewers import AnyReview
@@ -312,7 +314,10 @@ def create_app(
         )
         cards = [
             {
-                "finding": f,
+                # As it is (or would be) posted: with the reviewer's edits. The form starts from
+                # this too, so deciding again keeps them.
+                "finding": apply_edit(f, decisions[f.id].edit) if f.id in decisions else f,
+                "original": _original_of_edited(f, decisions.get(f.id)),
                 "decision": decisions.get(f.id),
                 "skeptic": skeptic.get(f.id),
                 "posted": f.id in posted,
@@ -491,15 +496,41 @@ def _edit(
 ) -> FindingEdit:
     """Only what the reviewer changed; a form that matches the original is no edit."""
     fields: dict[str, Any] = {}
-    if title.strip() and title.strip() != original.title:
-        fields["title"] = title.strip()
-    if explanation.strip() and explanation.strip() != original.explanation:
-        fields["explanation"] = explanation.strip()
+    title, explanation, suggested_fix = map(_plain, (title, explanation, suggested_fix))
+    if title and title != _plain(original.title):
+        fields["title"] = title
+    if explanation and explanation != _plain(original.explanation):
+        fields["explanation"] = explanation
     if severity and severity != original.severity.value:
         fields["severity"] = Severity(severity)
-    if suggested_fix.strip() != (original.suggested_fix or ""):
-        fields["suggested_fix"] = suggested_fix.strip()  # "" removes the fix
+    if suggested_fix != _plain(original.suggested_fix):
+        fields["suggested_fix"] = suggested_fix  # "" removes the fix
     return FindingEdit(**fields)
+
+
+def _plain(text: str | None) -> str:
+    """Text as compared for edits. Browsers send a textarea's line breaks as CRLF, which must not
+    make an untouched field look edited."""
+    return (text or "").replace("\r\n", "\n").strip()
+
+
+def _original_of_edited(original: Finding, decision: ReviewDecision | None) -> dict[str, str]:
+    """The model's own text of each field the reviewer changed, by label; empty if none."""
+    if decision is None:
+        return {}
+    edit = decision.edit
+    changed: dict[str, str] = {}
+    if edit.title is not None and _plain(edit.title) != _plain(original.title):
+        changed["Title"] = original.title
+    if edit.explanation is not None and _plain(edit.explanation) != _plain(original.explanation):
+        changed["Explanation"] = original.explanation
+    if edit.severity is not None and edit.severity != original.severity:
+        changed["Severity"] = original.severity.value
+    if edit.suggested_fix is not None and _plain(edit.suggested_fix) != _plain(
+        original.suggested_fix
+    ):
+        changed["Suggested fix"] = original.suggested_fix or "(none)"
+    return changed
 
 
 def _evidence_view(item: Any, review: AnyReview) -> dict[str, Any]:

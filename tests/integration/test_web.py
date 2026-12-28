@@ -1,5 +1,6 @@
 """The review UI through its test client: access, escaping, decisions, preview and publishing."""
 
+import html
 import json
 import re
 from pathlib import Path
@@ -253,3 +254,67 @@ def test_the_publish_preview_names_the_destination_repository(
     client.post(f"/runs/{run_id}/findings/F1", data={"action": "approve", "csrf": csrf})
     page = client.get(f"/runs/{run_id}/publish")
     assert "Destination:" in page.text
+
+
+def form_values(page: str, finding_id: str) -> dict[str, str]:
+    """What a browser would submit from a finding's form if nothing were touched: textarea line
+    breaks become CRLF."""
+    section = page.split(f'id="{finding_id}"', 1)[1].split("</section>", 1)[0]
+    values = {"title": re.findall(r'name="title" value="([^"]*)"', section)[0]}
+    for name in ("explanation", "suggested_fix"):
+        text = re.findall(rf'<textarea name="{name}"[^>]*>(.*?)</textarea>', section, re.S)[0]
+        values[name] = text.replace("\n", "\r\n")
+    values["severity"] = re.findall(r'<option value="(\w+)" selected>', section)[0]
+    return {key: html.unescape(value) for key, value in values.items()}
+
+
+def test_the_run_page_shows_the_edited_finding_and_keeps_the_original(
+    settings: Settings, run_id: str
+) -> None:
+    client = client_for(settings)
+    csrf = login(client)
+    url = f"/runs/{run_id}/findings/F1"
+    before = client.get(f"/runs/{run_id}").text
+    assert "edited by the reviewer" not in before
+    form = {**form_values(before, "F1"), "csrf": csrf, "action": "approve"}
+    client.post(url, data={**form, "explanation": "Corrected <i>text</i>.", "severity": "low"})
+    page = client.get(f"/runs/{run_id}").text
+    section = page.split('id="F1"', 1)[1].split("</section>", 1)[0]
+    body, original = section.split("What the AI wrote", 1)
+    assert "<p>Corrected &lt;i&gt;text&lt;/i&gt;.</p>" in body and "edited by the reviewer" in body
+    assert '<span class="sev low">' in body
+    assert "Explanation F1." not in body and "Explanation F1." in original
+    assert "2 changed" in original
+
+
+def test_deciding_again_keeps_earlier_edits_and_clearing_drops_them(
+    settings: Settings, run_id: str
+) -> None:
+    client = client_for(settings)
+    csrf = login(client)
+    url = f"/runs/{run_id}/findings/F1"
+    form = {**form_values(client.get(f"/runs/{run_id}").text, "F1"), "csrf": csrf}
+    client.post(url, data={**form, "explanation": "Corrected.", "action": "approve"})
+    again = {**form_values(client.get(f"/runs/{run_id}").text, "F1"), "csrf": csrf}
+    client.post(url, data={**again, "action": "approve"})  # approved a second time, untouched
+    stored = DecisionStore(settings.review_db).decisions(run_id)["F1"]
+    assert stored.edit.model_dump(exclude_none=True) == {"explanation": "Corrected."}
+    client.post(url, data={**again, "action": "clear"})
+    page = client.get(f"/runs/{run_id}").text
+    assert "Corrected." not in page and "edited by the reviewer" not in page
+
+
+def test_an_untouched_multi_line_field_is_not_an_edit(settings: Settings) -> None:
+    long = "Line one.\nLine two.\n" + "x" * 5000  # over the limit for an edit, fine as it is
+    review = make_review(finding("F1", explanation=long, suggested_fix="Do this:\n  a()\n  b()"))
+    run_id = write_run(review, settings.runs_dir, "20261021-100000-crl").name
+    client = client_for(settings)
+    csrf = login(client)
+    form = form_values(client.get(f"/runs/{run_id}").text, "F1")
+    assert "\r\n" in form["suggested_fix"]
+    response = client.post(
+        f"/runs/{run_id}/findings/F1", data={**form, "csrf": csrf, "action": "approve"}
+    )
+    assert response.status_code == 303
+    assert DecisionStore(settings.review_db).decisions(run_id)["F1"].edit.empty
+    assert "edited by the reviewer" not in client.get(f"/runs/{run_id}").text
